@@ -9,10 +9,13 @@
 ## Orchestrator workflow
 - You plan, delegate, and review. Keep your own reading focused and delegate larger implementation, QA, or documentation subtasks to OmniRoute workers.
 - Use the `agent-init` skill once per project to scaffold `.agents/stack.json`, `vault/`, and `.gitignore`.
+- Use the `brainstorming` skill when requirements are rough or ambiguous to draft `vault/specs/<name>.md` before coding.
 - Use the `run-spec` skill to implement a spec from `vault/specs/<name>.md`. It applies the `size-rule` skill: small specs are done directly, larger ones are delegated to OmniRoute workers via:
   ```bash
   python3 .agents/plugins/rich-plugin/scripts/omniroute_worker.py --role builder "<task>"
   ```
+- Use the `ponytail-review` skill (when Ponytail is plugged in) after implementation to trim bloat and verify diff minimality.
+- Use the `systematic-debugging` skill whenever a bug is reported, tests fail unexpectedly, or a worker hits a strike.
 - Roles:
   - `builder`: feature implementation + unit tests
   - `qa`: integration and E2E tests derived from the spec
