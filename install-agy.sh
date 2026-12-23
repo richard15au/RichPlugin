@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Plug RichPlugin (Antigravity + OmniRoute), ECC, and Ponytail into the CURRENT project only.
+# Plug RichPlugin (Antigravity + AI/ML API), ECC, and Ponytail into the CURRENT project only.
 #
 # Usage (run inside any project directory):
 #   richplugin                # install rich-plugin + ECC + Ponytail + scaffold .agents/stack.json & vault/
@@ -75,7 +75,7 @@ rm -rf "$PLUGINS_DIR/rich-plugin"
 cp -R "$SRC" "$PLUGINS_DIR/rich-plugin"
 chmod +x "$PLUGINS_DIR/rich-plugin/scripts/init.sh" \
          "$PLUGINS_DIR/rich-plugin/scripts/notify.sh" \
-         "$PLUGINS_DIR/rich-plugin/scripts/omniroute_worker.py"
+         "$PLUGINS_DIR/rich-plugin/scripts/worker.py"
 echo "plugged in $PLUGINS_DIR/rich-plugin"
 
 # 2. Plug in ECC (symlinked from local cache)
@@ -88,13 +88,13 @@ if [[ "$WITH_PONYTAIL" == "1" ]]; then
   link_cached_plugin "ponytail" "$PONYTAIL_CACHE" "https://github.com/DietrichGebert/ponytail.git"
 fi
 
-# 4. Ensure shared OmniRoute env template exists (still overridable by project .env)
+# 4. Ensure shared AI/ML API env template exists (still overridable by project .env)
 mkdir -p "$ENV_DIR"
 chmod 700 "$ENV_DIR"
 if [[ ! -f "$ENV_FILE" ]]; then
   cp "$SRC/templates/env.example" "$ENV_FILE"
   chmod 600 "$ENV_FILE"
-  echo "created $ENV_FILE (edit once with your OmniRoute URL, key, and model)"
+  echo "created $ENV_FILE (edit once with your AIMLAPI_API_KEY)"
 fi
 
 # 5. Run project init if inside a git repo
