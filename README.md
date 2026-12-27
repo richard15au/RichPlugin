@@ -49,71 +49,43 @@ RichPlugin separates high-level planning and code review from bulk implementatio
 
 ## Quick Start
 
-### 1. Google Antigravity + AI/ML API (Opt-in Per Project)
-
-Clone once and link the `richplugin` CLI:
+### Antigravity + AI/ML API (Opt-in Per Project)
 
 ```bash
-git clone https://github.com/richard15au/RichPlugin.git
-cd RichPlugin
-chmod +x install-agy.sh
+# 1. Clone once and link the `richplugin` command
+git clone https://github.com/richard15au/RichPlugin.git && cd RichPlugin
 mkdir -p ~/.local/bin && ln -sf "$PWD/install-agy.sh" ~/.local/bin/richplugin
-```
 
-Configure your AI/ML API key once (shared across all projects you opt into, overridable per project in `.env`):
-
-```bash
-mkdir -p ~/.config/rich-plugin && chmod 700 ~/.config/rich-plugin
-cp plugins/rich-plugin-agy/templates/env.example ~/.config/rich-plugin/env
-chmod 600 ~/.config/rich-plugin/env
-# Edit ~/.config/rich-plugin/env and set AIMLAPI_API_KEY (and optional AIMLAPI_FALLBACK_MODELS)
-```
-
-Plug RichPlugin + ECC + Ponytail into any project directory:
-
-```bash
+# 2. Plug into any project (installs RichPlugin + ECC + Ponytail & scaffolds .agents/stack.json + vault/)
 cd /path/to/your-project
-richplugin                # Plugs in RichPlugin + ECC + Ponytail and scaffolds .agents/stack.json & vault/
-richplugin --no-ecc       # Skip ECC
-richplugin --no-ponytail  # Skip Ponytail
-richplugin --remove       # Unplug all three from this project
+richplugin
+
+# 3. Add your AI/ML API key once (shared across opted-in projects)
+nano ~/.config/rich-plugin/env   # set AIMLAPI_API_KEY (default model: deepseek/deepseek-v4.1-flash-1214)
 ```
 
-Verify your resolved worker configuration (API key masked):
+Optional flags: `richplugin --no-ecc` · `richplugin --no-ponytail` · `richplugin --remove`  
+Verify config anytime: `python3 .agents/plugins/rich-plugin/scripts/worker.py --dry-run-config`
+
+### Claude Code
 
 ```bash
-python3 .agents/plugins/rich-plugin/scripts/worker.py --dry-run-config
-```
-
-### 2. Claude Code Edition
-
-**Mac / Linux / WSL (per-project):**
-```bash
+# Mac / Linux / WSL (per-project — append `-s -- --user` for ~/.claude)
 curl -fsSL https://raw.githubusercontent.com/richard15au/RichPlugin/main/install.sh | bash
-```
 
-**Mac / Linux / WSL (user-level `~/.claude`):**
-```bash
-curl -fsSL https://raw.githubusercontent.com/richard15au/RichPlugin/main/install.sh | bash -s -- --user
-```
-
-**Windows (PowerShell):**
-```powershell
-irm https://raw.githubusercontent.com/richard15au/RichPlugin/main/install.ps1 | iex
-```
-
-**Cloud setup script:**
-```bash
+# Cloud setup script
 curl -fsSL https://raw.githubusercontent.com/richard15au/RichPlugin/main/cloud-setup.sh | bash
 ```
 
-### 3. Local Sandbox Checks
+```powershell
+# Windows (PowerShell)
+irm https://raw.githubusercontent.com/richard15au/RichPlugin/main/install.ps1 | iex
+```
+
+### Local Checks
 
 ```bash
-npm ci
-npm run typecheck
-npm run lint
-npm test
+npm ci && npm run typecheck && npm run lint && npm test
 ```
 
 ---
