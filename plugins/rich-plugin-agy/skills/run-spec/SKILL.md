@@ -32,6 +32,7 @@ Implement `vault/specs/<spec-name>.md`. You are the orchestrator: plan, delegate
    - Inspect `git diff --stat` then `git diff <file>`.
    - Run the project's `typecheck`, `lint`, and `test` commands from `.agents/stack.json`.
    - If the `ponytail-review` skill is available, run it on the diff to trim unnecessary bloat or abstractions.
+   - Run the `security-review` skill on the full `git diff` as a pre-PR security gate before committing.
    - If checks fail with an unclear error, load `systematic-debugging` before patching.
 6. **Strike rule**:
    - A strike is worker exit code `2`, or checks failing on files that worker changed.

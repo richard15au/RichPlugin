@@ -482,6 +482,84 @@ def call_api(base_url: str, api_key: str, models: list[str], messages: list[dict
     die(1, "AI/ML API failed across all models: " + " | ".join(errors))
 
 
+def write_status_md(
+    repo_root: Path,
+    status: str,
+    model_used: str,
+    base_url: str,
+    fallback_models: list[str],
+    role: str,
+    detail: str,
+    turns: int = 0,
+    tokens_in: int = 0,
+    tokens_out: int = 0,
+) -> None:
+    """Update the auto-managed status block in <repo_root>/RICHPLUGIN.md."""
+    md_path = repo_root / "RICHPLUGIN.md"
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    badge = "WORKING" if status == "OK" else "NEEDS ATTENTION"
+    icon = "✅" if status == "OK" else "❌"
+    fb_str = ", ".join(f"`{m}`" for m in fallback_models) if fallback_models else "_none_"
+    block = "\n".join(
+        [
+            "<!-- richplugin:status:start -->",
+            f"**Worker Status:** {icon} **{badge}** — RichPlugin workers verified (`{now}`)",
+            "",
+            "| Field | Value |",
+            "| :--- | :--- |",
+            f"| **Endpoint** | `{base_url}` |",
+            f"| **Model Used** | `{model_used}` |",
+            f"| **Fallbacks** | {fb_str} |",
+            f"| **Last Check / Role** | `{role}` ({turns} turns, {tokens_in}/{tokens_out} tokens) |",
+            f"| **Note** | {detail} |",
+            "<!-- richplugin:status:end -->",
+        ]
+    )
+    if md_path.is_file():
+        text = md_path.read_text(encoding="utf-8")
+        pattern = re.compile(r"<!-- richplugin:status:start -->.*?<!-- richplugin:status:end -->", re.S)
+        if pattern.search(text):
+            md_path.write_text(pattern.sub(block, text, count=1), encoding="utf-8")
+            return
+        md_path.write_text(text.rstrip() + "\n\n## Live Worker Status\n\n" + block + "\n", encoding="utf-8")
+    else:
+        header = "# RichPlugin Status\n\nThis project is connected to **RichPlugin** (Antigravity + AI/ML API workers).\n\n## Live Worker Status\n\n"
+        md_path.write_text(header + block + "\n", encoding="utf-8")
+
+
+def run_self_test(base_url: str, api_key: str, models: list[str]) -> tuple[bool, str, str]:
+    url = base_url.rstrip("/") + "/chat/completions"
+    errors: list[str] = []
+    for model in models:
+        body = json.dumps(
+            {
+                "model": model,
+                "messages": [{"role": "user", "content": "Reply with OK only."}],
+                "max_tokens": 12,
+                "temperature": 0,
+            }
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=body,
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=25) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            reply = ((data.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+            return True, model, f"Live API ping passed (reply: `{reply.strip()[:40]}`)"
+        except urllib.error.HTTPError as e:
+            detail = e.read().decode("utf-8", errors="replace")[:160]
+            errors.append(f"{model} -> HTTP {e.code}: {detail}")
+        except Exception as e:
+            errors.append(f"{model} -> {e}")
+    return False, models[0] if models else "(none)", "Self-test failed: " + " | ".join(errors)
+
+
 def dispatch_tool(sb: Sandbox, name: str, args: dict) -> str:
     try:
         if name == "read_file":
@@ -513,6 +591,7 @@ def main() -> None:
     ap.add_argument("--base-url", default="")
     ap.add_argument("--skill", default="", help="Comma-separated skills to preload")
     ap.add_argument("--dry-run-config", action="store_true", help="Print resolved config and exit")
+    ap.add_argument("--self-test", action="store_true", help="Ping AI/ML API and record worker status in RICHPLUGIN.md")
     ap.add_argument("task", nargs="?", default="", help="Task text or @path/to/task.md")
     args = ap.parse_args()
 
@@ -547,6 +626,23 @@ def main() -> None:
             )
         )
         sys.exit(0)
+
+    if args.self_test:
+        if not api_key:
+            write_status_md(
+                repo_root, "FAIL", model or "(missing)", base_url, fallback_models,
+                "self-test", f"AIMLAPI_API_KEY not set (configure `{GLOBAL_ENV_PATH}`)",
+            )
+            die(1, f"AIMLAPI_API_KEY not set (configure {GLOBAL_ENV_PATH} or .env)")
+        ok, used_model, note = run_self_test(base_url, api_key, model_chain)
+        write_status_md(
+            repo_root, "OK" if ok else "FAIL", used_model, base_url, fallback_models,
+            "self-test", note, turns=1,
+        )
+        if ok:
+            print(f"OK self-test model={used_model} | RichPlugin workers are working (status written to RICHPLUGIN.md)")
+            sys.exit(0)
+        die(1, note)
 
     if not args.task:
         die(1, "missing task argument (pass task string or @path/to/task.md)")
@@ -685,7 +781,21 @@ def main() -> None:
 
     bad = missing or hit_max_turns or "BLOCKED" in summary
     status = "FAIL" if bad else "OK"
-    print(f"{status} turns={turns} tokens={total_in}/{total_out} | {summary[len('SUMMARY:'):].strip()}")
+    summary_text = summary[len("SUMMARY:"):].strip()
+    print(f"{status} turns={turns} tokens={total_in}/{total_out} | {summary_text}")
+
+    write_status_md(
+        repo_root,
+        status,
+        ", ".join(models_used) if models_used else model,
+        base_url,
+        fallback_models,
+        args.role,
+        summary_text,
+        turns=turns,
+        tokens_in=total_in,
+        tokens_out=total_out,
+    )
 
     if args.worktree:
         subprocess.run(["git", "-C", str(workdir), "add", "-A"], check=False)
