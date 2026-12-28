@@ -15,6 +15,7 @@
   python3 .agents/plugins/rich-plugin/scripts/worker.py --role builder "<task>"
   ```
 - Use the `ponytail-review` skill (when Ponytail is plugged in) after implementation to trim bloat and verify diff minimality.
+- Use the `security-review` skill as a pre-PR security gate on the full `git diff` before committing (double security review on top of worker sandboxing).
 - Use the `systematic-debugging` skill whenever a bug is reported, tests fail unexpectedly, or a worker hits a strike.
 - Roles:
   - `builder`: feature implementation + unit tests

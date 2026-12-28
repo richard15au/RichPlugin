@@ -1,12 +1,21 @@
 #!/usr/bin/env bash
 # Scaffold the RichPlugin agent stack in any git project (Antigravity + AI/ML API).
-# Only adds what is missing; never overwrites existing files.
-# Usage: init.sh [project-dir]
+# Only adds what is missing; never overwrites user files. Generates RICHPLUGIN.md and verifies workers.
+# Usage: init.sh [project-dir] [--skip-test]
 set -euo pipefail
 
 PLUGIN="${PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 T="$PLUGIN/templates"
-DIR="${1:-$PWD}"
+DIR="$PWD"
+SKIP_TEST=0
+
+for arg in "$@"; do
+  case "$arg" in
+    --skip-test) SKIP_TEST=1 ;;
+    *) DIR="$arg" ;;
+  esac
+done
+
 cd "$DIR"
 git rev-parse --show-toplevel >/dev/null 2>&1 || { echo "FAIL not a git repository: $DIR"; exit 1; }
 ROOT="$(git rev-parse --show-toplevel)"
@@ -79,12 +88,50 @@ else
   echo "updated .gitignore"
 fi
 
+# Create RICHPLUGIN.md if missing (preserves user notes if it already exists; worker.py updates the status block)
+if [[ ! -f "RICHPLUGIN.md" ]]; then
+  SYNC_MODE="copied"
+  [[ -L ".agents/plugins/rich-plugin" ]] && SYNC_MODE="symlinked (auto-syncs on \`richplugin --sync\`)"
+  PLUGINS_LIST="rich-plugin"
+  [[ -e ".agents/plugins/ecc" ]] && PLUGINS_LIST="$PLUGINS_LIST, ecc"
+  [[ -e ".agents/plugins/ponytail" ]] && PLUGINS_LIST="$PLUGINS_LIST, ponytail"
+  cat > RICHPLUGIN.md <<EOF
+# RichPlugin — Project Worker Guide & Status
+
+This project is plugged into **RichPlugin** (Antigravity + AI/ML API sandboxed workers).
+
+- **Active plugins:** \`$PLUGINS_LIST\`
+- **Sync mode:** $SYNC_MODE
+- **Project checks config:** \`.agents/stack.json\`
+- **Shared API config:** \`~/.config/rich-plugin/env\` (optional per-project override in \`.env\`)
+
+## Quick Commands
+- Verify workers anytime: \`python3 .agents/plugins/rich-plugin/scripts/worker.py --self-test\`
+- Inspect resolved config: \`python3 .agents/plugins/rich-plugin/scripts/worker.py --dry-run-config\`
+- Sync all plugins across projects: \`richplugin --sync\`
+
+## Live Worker Status
+
+<!-- richplugin:status:start -->
+**Worker Status:** ⏳ Pending self-test — run \`python3 .agents/plugins/rich-plugin/scripts/worker.py --self-test\`
+<!-- richplugin:status:end -->
+EOF
+  echo "created RICHPLUGIN.md"
+else
+  echo "skip    RICHPLUGIN.md (exists; live status block will be refreshed)"
+fi
+
 GLOBAL_ENV="$HOME/.config/rich-plugin/env"
 if [[ ! -f "$GLOBAL_ENV" ]]; then
   echo "note    AI/ML API config not found at $GLOBAL_ENV"
   echo "        copy $T/env.example to $GLOBAL_ENV and set AIMLAPI_API_KEY"
 else
   echo "ok      AI/ML API config present ($GLOBAL_ENV)"
+fi
+
+if [[ "$SKIP_TEST" == "0" && -x "$PLUGIN/scripts/worker.py" ]]; then
+  echo "running worker self-test..."
+  python3 "$PLUGIN/scripts/worker.py" --self-test || echo "warn    worker self-test failed (check RICHPLUGIN.md and ~/.config/rich-plugin/env)"
 fi
 
 echo "done"
