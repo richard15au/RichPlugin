@@ -112,7 +112,7 @@ link_cached_plugin() {
 # 1. Plug in rich-plugin (symlinked by default for auto-sync; --copy for standalone)
 mkdir -p "$PLUGINS_DIR"
 rm -rf "$PLUGINS_DIR/rich-plugin"
-chmod +x "$SRC/scripts/init.sh" "$SRC/scripts/notify.sh" "$SRC/scripts/worker.py"
+chmod +x "$SRC/scripts/init.sh" "$SRC/scripts/notify.sh" "$SRC/scripts/worker.py" "$SRC/scripts/enforce_delegation.py"
 if [[ "$USE_COPY" == "1" ]]; then
   cp -R "$SRC" "$PLUGINS_DIR/rich-plugin"
   echo "plugged in $PLUGINS_DIR/rich-plugin (copied)"

@@ -6,14 +6,19 @@
 - `vault/specs/` is human-owned: never edit specs, except that the orchestrator may tick checkboxes in a spec's `## Tasks` section.
 - Never run destructive data commands (e.g., `prisma migrate reset`, `DROP DATABASE`, force-pushing to `main`).
 
-## Orchestrator workflow
-- You plan, delegate, and review. Keep your own reading focused and delegate larger implementation, QA, or documentation subtasks to AI/ML API workers.
-- Use the `agent-init` skill once per project to scaffold `.agents/stack.json`, `vault/`, and `.gitignore`.
-- Use the `brainstorming` skill when requirements are rough or ambiguous to draft `vault/specs/<name>.md` before coding.
-- Use the `run-spec` skill to implement a spec from `vault/specs/<name>.md`. It applies the `size-rule` skill: small specs are done directly, larger ones are delegated to workers via:
+## Orchestrator workflow — MANDATORY DELEGATION RULE
+- **NEVER write bulk code directly in the main conversation.** Your main model tokens are the scarce resource: you plan, delegate, review, and ship.
+- This rule applies to **EVERY** coding request (direct chat prompts, new features, refactors, test suites, bug fixes) — **not just `run-spec`**:
+  - **Direct edit allowed ONLY when:** total change is ≤ 2 code files AND ≤ 60 lines, OR it touches security/auth/permissions/migrations, OR it is docs/config/spec checkboxes.
+  - **MUST delegate to `worker.py` whenever:** the task creates or edits **3+ code files** OR **> 60 lines**, writes a test suite (`--role qa`), or builds independent components (run in parallel with `--worktree a` / `--worktree b`).
+  - A `PreToolUse` guardrail hook actively enforces this limit on direct code writes.
+- Delegate subtasks using:
   ```bash
-  python3 .agents/plugins/rich-plugin/scripts/worker.py --role builder "<task>"
+  python3 .agents/plugins/rich-plugin/scripts/worker.py --role builder "<goal, target files, acceptance check>"
   ```
+- Use the `agent-init` skill once per project to scaffold `.agents/stack.json`, `vault/`, `RICHPLUGIN.md`, and `.gitignore`.
+- Use the `brainstorming` skill when requirements are rough or ambiguous to draft `vault/specs/<name>.md` before coding.
+- Use the `run-spec` skill to implement a spec from `vault/specs/<name>.md`.
 - Use the `ponytail-review` skill (when Ponytail is plugged in) after implementation to trim bloat and verify diff minimality.
 - Use the `security-review` skill as a pre-PR security gate on the full `git diff` before committing (double security review on top of worker sandboxing).
 - Use the `systematic-debugging` skill whenever a bug is reported, tests fail unexpectedly, or a worker hits a strike.
