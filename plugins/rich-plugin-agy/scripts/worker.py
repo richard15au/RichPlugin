@@ -72,6 +72,8 @@ STRIP_ENV_KEYS = {
     "GH_TOKEN",
     "SLACK_WEBHOOK_URL",
     "SLACK_BOT_TOKEN",
+    "TELEGRAM_BOT_TOKEN",
+    "TELEGRAM_CHAT_ID",
 }
 
 FORBIDDEN_CMD_PREFIXES = (
@@ -518,6 +520,24 @@ def append_stats(
         pass
 
 
+def notify_telegram(proj_env: Path, project: str, role: str, model: str, status: str, turns: int, summary: str) -> None:
+    token = resolve_setting("TELEGRAM_BOT_TOKEN", "", proj_env, "")
+    chat_id = resolve_setting("TELEGRAM_CHAT_ID", "", proj_env, "")
+    if not token or not chat_id or resolve_setting("TELEGRAM_NOTIFY_WORKER", "", proj_env, "") == "0":
+        return
+    icon = "✅" if status == "OK" else "❌"
+    text = f"{icon} RichPlugin worker ({project} · {role})\nModel: {model}\nTurns: {turns}\n{summary[:300]}"
+    req = urllib.request.Request(
+        f"https://api.telegram.org/bot{token}/sendMessage",
+        data=json.dumps({"chat_id": chat_id, "text": text}).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        urllib.request.urlopen(req, timeout=8).read()
+    except Exception:
+        pass
+
+
 def write_status_md(
     repo_root: Path,
     status: str,
@@ -851,6 +871,15 @@ def main() -> None:
         total_in,
         total_out,
         time.monotonic() - started_at,
+        summary_text,
+    )
+    notify_telegram(
+        proj_env,
+        repo_root.name,
+        args.role,
+        ", ".join(models_used) if models_used else model,
+        status,
+        turns,
         summary_text,
     )
 
