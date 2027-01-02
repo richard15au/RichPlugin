@@ -11,6 +11,7 @@
 #   richplugin --stats               # print model comparison leaderboard in terminal
 #   richplugin --dashboard [PORT]    # start local/self-hostable web dashboard (set HOST=0.0.0.0 to expose)
 #   richplugin --ab-test TASK A B    # A/B benchmark two models in parallel throwaway worktrees
+#   richplugin --swarm TASKS.json    # run 2-4 non-overlapping workers in parallel git worktrees
 #   richplugin --copy                # copy rich-plugin into .agents/plugins/ instead of symlinking
 #   richplugin --no-ecc              # skip ECC
 #   richplugin --no-ponytail         # skip Ponytail
@@ -67,6 +68,15 @@ while [[ $# -gt 0 ]]; do
         exit 1
       fi
       python3 "$SRC/scripts/ab_bench.py" "$@"
+      exit $?
+      ;;
+    --swarm)
+      shift
+      if [[ $# -lt 1 ]]; then
+        echo "Usage: richplugin --swarm <tasks.json> [--max-parallel 4] [--dry-run]" >&2
+        exit 1
+      fi
+      python3 "$SRC/scripts/swarm.py" "$@"
       exit $?
       ;;
     --dashboard)
@@ -183,7 +193,7 @@ link_cached_plugin() {
 # 1. Plug in rich-plugin (symlinked by default for auto-sync; --copy for standalone)
 mkdir -p "$PLUGINS_DIR"
 rm -rf "$PLUGINS_DIR/rich-plugin"
-chmod +x "$SRC/scripts/init.sh" "$SRC/scripts/notify.sh" "$SRC/scripts/worker.py" "$SRC/scripts/enforce_delegation.py" "$SRC/scripts/dashboard.py" "$SRC/scripts/ab_bench.py"
+chmod +x "$SRC/scripts/init.sh" "$SRC/scripts/notify.sh" "$SRC/scripts/worker.py" "$SRC/scripts/enforce_delegation.py" "$SRC/scripts/dashboard.py" "$SRC/scripts/ab_bench.py" "$SRC/scripts/swarm.py"
 if [[ "$USE_COPY" == "1" ]]; then
   cp -R "$SRC" "$PLUGINS_DIR/rich-plugin"
   echo "plugged in $PLUGINS_DIR/rich-plugin (copied)"
