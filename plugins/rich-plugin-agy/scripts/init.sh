@@ -95,6 +95,7 @@ if [[ ! -f "RICHPLUGIN.md" ]]; then
   PLUGINS_LIST="rich-plugin"
   [[ -e ".agents/plugins/ecc" ]] && PLUGINS_LIST="$PLUGINS_LIST, ecc"
   [[ -e ".agents/plugins/ponytail" ]] && PLUGINS_LIST="$PLUGINS_LIST, ponytail"
+  [[ -e ".agents/plugins/ui-ux-pro-max" ]] && PLUGINS_LIST="$PLUGINS_LIST, ui-ux-pro-max"
   cat > RICHPLUGIN.md <<EOF
 # RichPlugin — Project Worker Guide & Status
 
