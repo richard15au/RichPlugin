@@ -1,30 +1,31 @@
 ---
 name: security-review
-description: "Pre-PR security review checklist run by the orchestrator on the full diff before committing or opening a PR. Catches secret leaks, auth/permission regressions, injection vectors, and unsafe config changes."
+description: "Pre-PR security review gate and multi-phase deep security audit run by the orchestrator. Catches secret leaks, auth/permission regressions, injection vectors, SSRF, and unsafe config/dependency changes."
 ---
 
-# Security Review (Orchestrator Pre-PR Gate)
+# Security Review (Fast Pre-PR Gate + Deep Audit Mode)
 
-Run this review on the full `git diff` **before** committing or opening a PR. This acts as a second security layer on top of worker sandboxing and code-level checks.
+Run **Fast Gate** on every `git diff` before committing/opening a PR. Run **Deep Multi-Phase Audit** when changes touch auth, payments, file uploads, webhooks, external APIs, or when explicitly asked for a security audit.
 
-## Checklist
+*(Never delegate security fixes to workers — fix directly as orchestrator.)*
 
-1. **Secrets & Sensitive Data**
-   - Verify no `.env`, API keys, tokens, private keys (`.pem`, `.key`), webhook URLs, passwords, or real user/student data appear in `git diff` or newly tracked files (`git status --short`).
-   - Verify secrets are never logged, printed to stdout/stderr, or returned in error messages.
+---
 
-2. **Auth & Access Control**
-   - Check that authentication and authorization checks were not weakened, bypassed, or removed on any route, API handler, or server action.
-   - Verify object-level ownership / tenant checks on every read, update, or delete.
+## Mode 1: Fast Pre-PR Gate (Default)
+1. **Secrets & PII:** Verify no `.env`, API keys, tokens, `.pem`/`.key`, webhook URLs, passwords, or real user data appear in `git diff` or `git status --short`, and none are logged or returned in errors.
+2. **Auth & Access Control:** Confirm authentication, authorization, and object-level ownership/tenant checks were not weakened or bypassed.
+3. **Input & Injection:** Validate untrusted inputs at boundaries; check SQL (parameterized), shell (`shell=False` / no unescaped interpolation), XSS (no unsanitized HTML), path traversal (`..`), and SSRF.
+4. **Data & Config Safety:** Flag destructive migrations, wildcard CORS with credentials, disabled TLS verification, or unnecessary new dependencies.
 
-3. **Input Validation & Injection**
-   - Validate untrusted input at trust boundaries (API params, headers, webhooks, file paths, CLI args).
-   - Check for SQL injection (use parameterized queries), command injection (avoid `shell=True` / unescaped interpolation), XSS (`dangerouslySetInnerHTML`, unsanitized HTML), and path traversal (`..` escaping workspace/upload roots).
-   - Check outbound HTTP requests for SSRF when URLs come from user input.
+---
 
-4. **Dependencies, Infra & Data Safety**
-   - Flag any destructive schema/migration commands, overly permissive CORS (`*` with credentials), disabled TLS verification, or unnecessary new dependencies.
+## Mode 2: Deep Multi-Phase Audit (Auth / Payments / APIs / Full Audit)
+1. **Phase 1 — Attack Surface Map:** List all entry points touched (HTTP routes, server actions, webhooks, CLI flags, file I/O, background jobs) and identify trust boundaries.
+2. **Phase 2 — Identity, Session & RBAC:** Trace every entry point for missing auth middleware, IDOR (direct object ID access without ownership check), privilege escalation, and token/cookie flags (`HttpOnly`, `Secure`, `SameSite`).
+3. **Phase 3 — Injection, Deserialization & SSRF:** Audit all DB queries, template rendering, file path joins, redirects, and outbound `fetch`/`urllib` calls for injection, traversal, open redirect, or internal-network SSRF.
+4. **Phase 4 — Dependencies, Rate Limits & Secrets:** Check for missing rate limits on sensitive endpoints, overly verbose error responses leaking stack traces, and vulnerable packages.
+5. **Phase 5 — Remediation & Regression Test:** Fix all High/Medium findings directly, add a negative test (e.g., unauthorized request returns 401/403, malicious path rejected), and re-run `.agents/stack.json` checks.
 
 ## Output
-- **If clean:** report `Security review: PASS` in one line and proceed to commit/PR.
-- **If issues found:** list each finding with file + line + concrete fix, and resolve all high/medium findings before committing (fix directly as orchestrator — never delegate security fixes to workers).
+- **Clean:** `Security review: PASS`
+- **Findings:** list `[HIGH|MED|LOW] file:line — issue — concrete fix`, and resolve all High/Medium items before committing.

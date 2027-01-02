@@ -10,6 +10,7 @@
 #   richplugin --doctor              # diagnose symlinks, hooks, stack.json, GEMINI.md & run live self-test
 #   richplugin --stats               # print model comparison leaderboard in terminal
 #   richplugin --dashboard [PORT]    # start local/self-hostable web dashboard (set HOST=0.0.0.0 to expose)
+#   richplugin --ab-test TASK A B    # A/B benchmark two models in parallel throwaway worktrees
 #   richplugin --copy                # copy rich-plugin into .agents/plugins/ instead of symlinking
 #   richplugin --no-ecc              # skip ECC
 #   richplugin --no-ponytail         # skip Ponytail
@@ -59,6 +60,15 @@ while [[ $# -gt 0 ]]; do
     --check|--status) DO_CHECK=1; shift ;;
     --doctor) DO_DOCTOR=1; shift ;;
     --stats) DO_STATS=1; shift ;;
+    --ab-test)
+      shift
+      if [[ $# -lt 3 ]]; then
+        echo "Usage: richplugin --ab-test \"<task>\" <model_a> <model_b> [--skip-checks]" >&2
+        exit 1
+      fi
+      python3 "$SRC/scripts/ab_bench.py" "$@"
+      exit $?
+      ;;
     --dashboard)
       DO_DASHBOARD=1
       if [[ "${2:-}" =~ ^[0-9]+$ ]]; then DASH_PORT="$2"; shift 2; else shift; fi
@@ -173,7 +183,7 @@ link_cached_plugin() {
 # 1. Plug in rich-plugin (symlinked by default for auto-sync; --copy for standalone)
 mkdir -p "$PLUGINS_DIR"
 rm -rf "$PLUGINS_DIR/rich-plugin"
-chmod +x "$SRC/scripts/init.sh" "$SRC/scripts/notify.sh" "$SRC/scripts/worker.py" "$SRC/scripts/enforce_delegation.py" "$SRC/scripts/dashboard.py"
+chmod +x "$SRC/scripts/init.sh" "$SRC/scripts/notify.sh" "$SRC/scripts/worker.py" "$SRC/scripts/enforce_delegation.py" "$SRC/scripts/dashboard.py" "$SRC/scripts/ab_bench.py"
 if [[ "$USE_COPY" == "1" ]]; then
   cp -R "$SRC" "$PLUGINS_DIR/rich-plugin"
   echo "plugged in $PLUGINS_DIR/rich-plugin (copied)"
