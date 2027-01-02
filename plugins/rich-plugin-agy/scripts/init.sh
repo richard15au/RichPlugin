@@ -88,6 +88,17 @@ else
   echo "updated .gitignore"
 fi
 
+# GEMINI.md: add active guardrail block once between markers, keeping existing rules & /learn entries.
+if [[ ! -f GEMINI.md ]]; then
+  { echo "# Project Guardrails"; echo; cat "$T/GEMINI.block.md"; } > GEMINI.md
+  echo "created GEMINI.md (added RichPlugin active guardrails)"
+elif ! grep -q 'rich-plugin:start' GEMINI.md; then
+  { echo; cat "$T/GEMINI.block.md"; } >> GEMINI.md
+  echo "updated GEMINI.md (appended RichPlugin active guardrails)"
+else
+  echo "skip    GEMINI.md (guardrail block already present)"
+fi
+
 # Create RICHPLUGIN.md if missing (preserves user notes if it already exists; worker.py updates the status block)
 if [[ ! -f "RICHPLUGIN.md" ]]; then
   SYNC_MODE="copied"

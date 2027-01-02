@@ -15,7 +15,7 @@ Implement `vault/specs/<spec-name>.md`. You are the orchestrator: plan, delegate
 3. **Create a branch**: Work on `feat/<spec-name>` (never commit or push directly to `main`).
 4. **Execute**:
    - **Direct**: Implement the change yourself with unit tests.
-   - **Delegate**: Split the spec into coherent subtasks. Write each task in clear English with: goal, target files, acceptance check, and skills to apply (`minimal-code`, `ui-design`, `obsidian-docs`, etc.). Run each worker with:
+   - **Delegate**: Split the spec into coherent subtasks. Write each task in clear English with: goal, target files, acceptance check, and skills to apply (`minimal-code`, `ui-ux-pro-max`, `obsidian-docs`, etc.). Run each worker with:
      ```bash
      python3 .agents/plugins/rich-plugin/scripts/worker.py --role builder "<task>"
      ```
