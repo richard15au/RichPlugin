@@ -44,6 +44,7 @@ from pathlib import Path
 PLUGIN_ROOT = Path(os.environ.get("PLUGIN_ROOT") or Path(__file__).resolve().parent.parent).resolve()
 GLOBAL_ENV_PATH = Path.home() / ".config/rich-plugin/env"
 STATS_PATH = Path.home() / ".config/rich-plugin/stats.jsonl"
+ACTIVE_PATH = Path.home() / ".config/rich-plugin/active-workers.json"
 DEFAULT_BASE_URL = "https://api.aimlapi.com/v1"
 DEFAULT_MODEL = "deepseek/deepseek-v4.1-flash-1214"
 MAX_FILE_BYTES = 200_000
@@ -517,6 +518,23 @@ def call_api(base_url: str, api_key: str, models: list[str], messages: list[dict
     die(1, "AI/ML API failed across all models: " + " | ".join(errors))
 
 
+def update_active_worker(entry: dict | None) -> None:
+    """Record or clear this worker PID's live state for the dashboard."""
+    pid_key = str(os.getpid())
+    try:
+        ACTIVE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        data = json.loads(ACTIVE_PATH.read_text(encoding="utf-8")) if ACTIVE_PATH.is_file() else {}
+        if not isinstance(data, dict):
+            data = {}
+        if entry is None:
+            data.pop(pid_key, None)
+        else:
+            data[pid_key] = entry
+        ACTIVE_PATH.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
 def append_stats(
     repo_root: Path,
     role: str,
@@ -527,6 +545,7 @@ def append_stats(
     tokens_out: int,
     duration_sec: float,
     summary: str,
+    tools_used: dict | None = None,
 ) -> None:
     try:
         STATS_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -540,6 +559,7 @@ def append_stats(
             "tokens_in": tokens_in,
             "tokens_out": tokens_out,
             "duration_sec": round(duration_sec, 2),
+            "tools_used": tools_used or {},
             "summary": summary[:240],
         }
         with STATS_PATH.open("a", encoding="utf-8") as f:
@@ -722,41 +742,76 @@ def run_agent_loop(
     turns = 0
     hit_max_turns = True
     models_used: list[str] = []
+    tools_used: dict[str, int] = {}
     started_at = time.monotonic()
+    started_iso = datetime.now().isoformat(timespec="seconds")
 
-    for turn in range(1, max_turns + 1):
-        turns = turn
-        resp, used_model = call_api(base_url, api_key, model_chain, messages)
-        if used_model not in models_used:
-            models_used.append(used_model)
-        usage = resp.get("usage") or {}
-        total_in += int(usage.get("prompt_tokens") or 0)
-        total_out += int(usage.get("completion_tokens") or 0)
+    try:
+        for turn in range(1, max_turns + 1):
+            turns = turn
+            update_active_worker(
+                {
+                    "pid": os.getpid(),
+                    "project": repo_root.name,
+                    "role": role,
+                    "model": models_used[-1] if models_used else (model_chain[0] if model_chain else ""),
+                    "turn": turn,
+                    "max_turns": max_turns,
+                    "last_action": "thinking",
+                    "tools_used": tools_used,
+                    "started_at": started_iso,
+                    "task": task_text.splitlines()[0][:120],
+                }
+            )
+            resp, used_model = call_api(base_url, api_key, model_chain, messages)
+            if used_model not in models_used:
+                models_used.append(used_model)
+            usage = resp.get("usage") or {}
+            total_in += int(usage.get("prompt_tokens") or 0)
+            total_out += int(usage.get("completion_tokens") or 0)
 
-        choices = resp.get("choices") or []
-        if not choices:
-            die(1, "Worker API returned empty choices")
-        msg = choices[0].get("message") or {}
-        tool_calls = msg.get("tool_calls") or []
-        content = msg.get("content") or ""
-        messages.append(msg)
+            choices = resp.get("choices") or []
+            if not choices:
+                die(1, "Worker API returned empty choices")
+            msg = choices[0].get("message") or {}
+            tool_calls = msg.get("tool_calls") or []
+            content = msg.get("content") or ""
+            messages.append(msg)
 
-        if tool_calls:
-            for tc in tool_calls:
-                fn = tc.get("function") or {}
-                fname = fn.get("name", "")
-                raw_args = fn.get("arguments") or "{}"
-                try:
-                    fargs = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
-                except ValueError:
-                    fargs = {}
-                result = dispatch_tool(sb, fname, fargs)
-                messages.append({"role": "tool", "tool_call_id": tc.get("id", ""), "content": result})
-            continue
+            if tool_calls:
+                for tc in tool_calls:
+                    fn = tc.get("function") or {}
+                    fname = fn.get("name", "")
+                    raw_args = fn.get("arguments") or "{}"
+                    try:
+                        fargs = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+                    except ValueError:
+                        fargs = {}
+                    tools_used[fname] = tools_used.get(fname, 0) + 1
+                    target_hint = fargs.get("path") or fargs.get("command") or fargs.get("name") or ""
+                    update_active_worker(
+                        {
+                            "pid": os.getpid(),
+                            "project": repo_root.name,
+                            "role": role,
+                            "model": used_model,
+                            "turn": turn,
+                            "max_turns": max_turns,
+                            "last_action": f"{fname}({str(target_hint)[:50]})" if target_hint else fname,
+                            "tools_used": tools_used,
+                            "started_at": started_iso,
+                            "task": task_text.splitlines()[0][:120],
+                        }
+                    )
+                    result = dispatch_tool(sb, fname, fargs)
+                    messages.append({"role": "tool", "tool_call_id": tc.get("id", ""), "content": result})
+                continue
 
-        final_text = content
-        hit_max_turns = False
-        break
+            final_text = content
+            hit_max_turns = False
+            break
+    finally:
+        update_active_worker(None)
 
     lines = final_text.strip().splitlines()
     summary = next((l for l in reversed(lines) if l.startswith("SUMMARY:")), None)
@@ -775,6 +830,7 @@ def run_agent_loop(
         "tokens_out": total_out,
         "duration_sec": time.monotonic() - started_at,
         "models_used": models_used,
+        "tools_used": tools_used,
         "hit_max_turns": hit_max_turns,
         "final_text": final_text,
         "messages": messages,
@@ -915,7 +971,7 @@ def main() -> None:
     used_str = ", ".join(res["models_used"]) if res["models_used"] else model
     append_stats(
         repo_root, args.role, used_str, res["status"], res["turns"],
-        res["tokens_in"], res["tokens_out"], res["duration_sec"], res["summary"],
+        res["tokens_in"], res["tokens_out"], res["duration_sec"], res["summary"], res["tools_used"],
     )
 
     # Internal Checker loop (--with-checker): a different model checks the diff before External Second Checker!
@@ -932,7 +988,7 @@ def main() -> None:
         rev_used = ", ".join(rev["models_used"]) if rev["models_used"] else reviewer_model
         append_stats(
             repo_root, "reviewer", rev_used, rev["status"], rev["turns"],
-            rev["tokens_in"], rev["tokens_out"], rev["duration_sec"], rev["summary"],
+            rev["tokens_in"], rev["tokens_out"], rev["duration_sec"], rev["summary"], rev["tools_used"],
         )
         print(f"CHECKER {rev['status']} model={rev_used} turns={rev['turns']} | {rev['summary']}")
         if rev["bad"]:
