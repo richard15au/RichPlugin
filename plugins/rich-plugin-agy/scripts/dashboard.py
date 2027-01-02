@@ -10,11 +10,32 @@ Usage:
 
 import argparse
 import json
+import os
 from collections import defaultdict
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 STATS_PATH = Path.home() / ".config/rich-plugin/stats.jsonl"
+ACTIVE_PATH = Path.home() / ".config/rich-plugin/active-workers.json"
+
+
+def load_active_workers() -> list[dict]:
+    if not ACTIVE_PATH.is_file():
+        return []
+    try:
+        data = json.loads(ACTIVE_PATH.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return []
+    except Exception:
+        return []
+    alive = []
+    for pid_str, info in data.items():
+        try:
+            os.kill(int(pid_str), 0)
+            alive.append(info)
+        except OSError:
+            continue
+    return alive
 
 
 def load_entries() -> list[dict]:
@@ -96,6 +117,7 @@ def aggregate(entries: list[dict]) -> dict:
         "total_runs": total_runs,
         "overall_pass_rate": round((total_ok / total_runs) * 100, 1) if total_runs else 0.0,
         "total_tokens": sum(int(e.get("tokens_in") or 0) + int(e.get("tokens_out") or 0) for e in entries),
+        "active_workers": load_active_workers(),
         "models": models,
         "roles": roles,
         "projects": projects,
@@ -147,6 +169,9 @@ HTML_PAGE = """<!doctype html>
   .pill { display:inline-block; padding:2px 8px; border-radius:999px; font-size:11px; font-weight:700; }
   .ok { background:#d1fae5; color:var(--ok); }
   .fail { background:#fee2e2; color:var(--fail); }
+  .live { background:#dbeafe; color:var(--accent); }
+  .dot { display:inline-block; width:8px; height:8px; border-radius:50%; background:var(--ok); margin-right:6px; animation:pulse 1.5s infinite; }
+  @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.3} }
   .bar-bg { width:90px; height:7px; background:#e2e8f0; border-radius:99px; display:inline-block; vertical-align:middle; margin-right:6px; overflow:hidden; }
   .bar { height:100%; background:var(--ok); }
   .split { display:grid; grid-template-columns:1fr 1fr; gap:14px; margin:22px 0; }
@@ -165,6 +190,10 @@ HTML_PAGE = """<!doctype html>
   </header>
   <div class="grid" id="kpis"></div>
   <div class="card" style="margin-bottom:22px">
+    <h2>Live Workers Activity <span style="font-weight:400;color:#64748b;font-size:12px">(auto-refreshes every 3s)</span></h2>
+    <table id="live"></table>
+  </div>
+  <div class="card" style="margin-bottom:22px">
     <h2>Model Leaderboard</h2>
     <table id="models"></table>
   </div>
@@ -179,14 +208,25 @@ HTML_PAGE = """<!doctype html>
 </div>
 <script>
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmtTools = t => {
+  if (!t || typeof t !== 'object') return '—';
+  const parts = Object.entries(t).map(([k,v]) => `${esc(k)}×${v}`);
+  return parts.length ? `<code>${parts.join(' · ')}</code>` : '—';
+};
 async function load() {
   const d = await (await fetch('/api/stats')).json();
   document.getElementById('kpis').innerHTML = `
+    <div class="card"><div class="kpi-label">Active Now</div><div class="kpi-val">${d.active_workers.length}</div></div>
     <div class="card"><div class="kpi-label">Total Worker Runs</div><div class="kpi-val">${d.total_runs}</div></div>
     <div class="card"><div class="kpi-label">Overall Pass Rate</div><div class="kpi-val">${d.overall_pass_rate}%</div></div>
-    <div class="card"><div class="kpi-label">Models Tracked</div><div class="kpi-val">${d.models.length}</div></div>
     <div class="card"><div class="kpi-label">Total Tokens</div><div class="kpi-val">${d.total_tokens.toLocaleString()}</div></div>
   `;
+  document.getElementById('live').innerHTML = '<tr><th>Status</th><th>Project</th><th>Role</th><th>Model</th><th>Turn</th><th>Current Action</th><th>Task</th></tr>' +
+    (d.active_workers.length ? d.active_workers.map(w => `<tr>
+      <td><span class="pill live"><span class="dot"></span>RUNNING</span></td>
+      <td><code>${esc(w.project)}</code></td><td><code>${esc(w.role)}</code></td><td><code>${esc(w.model)}</code></td>
+      <td>${w.turn}/${w.max_turns}</td><td><code>${esc(w.last_action)}</code></td><td>${esc(w.task)}</td>
+    </tr>`).join('') : '<tr><td colspan="7" style="color:#64748b">Idle — no workers running right now.</td></tr>');
   document.getElementById('models').innerHTML = '<tr><th>Model</th><th>Runs</th><th>Pass Rate</th><th>Avg Turns</th><th>Avg Time</th><th>Tokens (in / out)</th></tr>' +
     (d.models.length ? d.models.map(m => `<tr>
       <td><code>${esc(m.model)}</code></td><td>${m.runs}</td>
@@ -198,14 +238,15 @@ async function load() {
     d.roles.map(r => `<tr><td><code>${esc(r.role)}</code></td><td>${r.runs}</td><td>${r.pass_rate}%</td></tr>`).join('');
   document.getElementById('projects').innerHTML = '<tr><th>Project</th><th>Runs</th><th>Pass Rate</th><th>Tokens</th></tr>' +
     d.projects.map(p => `<tr><td><code>${esc(p.project)}</code></td><td>${p.runs}</td><td>${p.pass_rate}%</td><td>${p.tokens.toLocaleString()}</td></tr>`).join('');
-  document.getElementById('recent').innerHTML = '<tr><th>Status</th><th>Time</th><th>Project</th><th>Role</th><th>Model</th><th>Summary</th></tr>' +
+  document.getElementById('recent').innerHTML = '<tr><th>Status</th><th>Time</th><th>Project</th><th>Role</th><th>Model</th><th>Tools Used</th><th>Summary</th></tr>' +
     d.recent.map(r => `<tr>
       <td><span class="pill ${r.status==='OK'?'ok':'fail'}">${esc(r.status)}</span></td>
       <td>${esc(r.timestamp)}</td><td><code>${esc(r.project)}</code></td><td><code>${esc(r.role)}</code></td>
-      <td><code>${esc(r.model)}</code></td><td>${esc(r.summary)}</td>
+      <td><code>${esc(r.model)}</code></td><td>${fmtTools(r.tools_used)}</td><td>${esc(r.summary)}</td>
     </tr>`).join('');
 }
 load();
+setInterval(load, 3000);
 </script>
 </body>
 </html>
