@@ -1,18 +1,22 @@
 #!/usr/bin/env bash
 # Plug RichPlugin (Antigravity + AI/ML API), ECC, Ponytail, and UI/UX Pro Max into the CURRENT project only.
-# By default, plugins are symlinked so `richplugin --sync` updates every opted-in project at once.
+# By default, plugins are symlinked and registered in ~/.config/rich-plugin/projects.txt so `richplugin --sync`
+# updates every opted-in project at once.
 #
 # Usage (run inside any project directory):
-#   richplugin                # symlink rich-plugin + ECC + Ponytail + UI/UX Pro Max, create RICHPLUGIN.md & run worker self-test
-#   richplugin --sync         # pull latest RichPlugin, ECC, Ponytail, and UI/UX Pro Max (auto-updates all symlinked projects)
-#   richplugin --check        # run worker self-test in current project and update RICHPLUGIN.md
-#   richplugin --copy         # copy rich-plugin into .agents/plugins/ instead of symlinking
-#   richplugin --no-ecc       # skip ECC
-#   richplugin --no-ponytail  # skip Ponytail
-#   richplugin --no-ui-ux     # skip UI/UX Pro Max
-#   richplugin --skip-test    # skip the live worker self-test during install
-#   richplugin --remove       # unplug rich-plugin, ecc, ponytail, and ui-ux-pro-max from this project
-#   richplugin --dir PATH     # target a specific project directory instead of $PWD
+#   richplugin                       # symlink all 4 plugins, update GEMINI.md & RICHPLUGIN.md, run self-test
+#   richplugin --sync                # pull latest plugins AND sync newly added plugins to all registered projects
+#   richplugin --check               # run worker self-test in current project and update RICHPLUGIN.md
+#   richplugin --doctor              # diagnose symlinks, hooks, stack.json, GEMINI.md & run live self-test
+#   richplugin --stats               # print model comparison leaderboard in terminal
+#   richplugin --dashboard [PORT]    # start local/self-hostable web dashboard (set HOST=0.0.0.0 to expose)
+#   richplugin --copy                # copy rich-plugin into .agents/plugins/ instead of symlinking
+#   richplugin --no-ecc              # skip ECC
+#   richplugin --no-ponytail         # skip Ponytail
+#   richplugin --no-ui-ux            # skip UI/UX Pro Max
+#   richplugin --skip-test           # skip live worker self-test during install
+#   richplugin --remove              # unplug all 4 plugins from this project
+#   richplugin --dir PATH            # target a specific project directory instead of $PWD
 set -euo pipefail
 
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
@@ -25,6 +29,7 @@ UIUX_REPO_CACHE="$CACHE_DIR/ui-ux-pro-max-repo"
 UIUX_PLUGIN_DIR="$CACHE_DIR/ui-ux-pro-max"
 ENV_DIR="$HOME/.config/rich-plugin"
 ENV_FILE="$ENV_DIR/env"
+PROJECTS_FILE="$ENV_DIR/projects.txt"
 
 WITH_ECC=1
 WITH_PONYTAIL=1
@@ -33,6 +38,10 @@ USE_COPY=0
 SKIP_TEST=0
 DO_SYNC=0
 DO_CHECK=0
+DO_DOCTOR=0
+DO_STATS=0
+DO_DASHBOARD=0
+DASH_PORT="8787"
 REMOVE=0
 TARGET_DIR="$PWD"
 
@@ -48,15 +57,31 @@ while [[ $# -gt 0 ]]; do
     --skip-test) SKIP_TEST=1; shift ;;
     --sync|--update) DO_SYNC=1; shift ;;
     --check|--status) DO_CHECK=1; shift ;;
+    --doctor) DO_DOCTOR=1; shift ;;
+    --stats) DO_STATS=1; shift ;;
+    --dashboard)
+      DO_DASHBOARD=1
+      if [[ "${2:-}" =~ ^[0-9]+$ ]]; then DASH_PORT="$2"; shift 2; else shift; fi
+      ;;
     --remove|--uninstall) REMOVE=1; shift ;;
     --dir) TARGET_DIR="${2:?missing path after --dir}"; shift 2 ;;
     -h|--help)
-      sed -n '2,16p' "$SCRIPT_PATH" | sed 's/^# \{0,1\}//'
+      sed -n '2,20p' "$SCRIPT_PATH" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *) echo "Unknown option: $1 (use --help)" >&2; exit 1 ;;
   esac
 done
+
+if [[ "$DO_STATS" == "1" ]]; then
+  python3 "$SRC/scripts/dashboard.py" --stats
+  exit 0
+fi
+
+if [[ "$DO_DASHBOARD" == "1" ]]; then
+  python3 "$SRC/scripts/dashboard.py" --serve --host "${HOST:-127.0.0.1}" --port "$DASH_PORT"
+  exit 0
+fi
 
 if [[ "$DO_SYNC" == "1" ]]; then
   echo "syncing RichPlugin ($REPO_DIR)..."
@@ -69,7 +94,14 @@ if [[ "$DO_SYNC" == "1" ]]; then
       git -C "$dir" pull --ff-only || echo "warn    could not fast-forward $name"
     fi
   done
-  echo "sync complete — all symlinked projects now use the latest plugins"
+  if [[ -f "$PROJECTS_FILE" ]]; then
+    while IFS= read -r proj; do
+      [[ -n "$proj" && -d "$proj" ]] || continue
+      echo "syncing project: $proj"
+      bash "$SCRIPT_PATH" --skip-test --dir "$proj" >/dev/null || echo "warn    failed to sync $proj"
+    done < "$PROJECTS_FILE"
+  fi
+  echo "sync complete — all registered projects now use the latest plugins"
   exit 0
 fi
 
@@ -83,8 +115,31 @@ if [[ "$DO_CHECK" == "1" ]]; then
   exit $?
 fi
 
+if [[ "$DO_DOCTOR" == "1" ]]; then
+  echo "=== RichPlugin Doctor ($TARGET_DIR) ==="
+  for p in rich-plugin ecc ponytail ui-ux-pro-max; do
+    if [[ -e "$PLUGINS_DIR/$p" ]]; then
+      echo "OK      .agents/plugins/$p -> $(readlink -f "$PLUGINS_DIR/$p")"
+    else
+      echo "MISS    .agents/plugins/$p"
+    fi
+  done
+  for f in GEMINI.md RICHPLUGIN.md .agents/stack.json; do
+    [[ -f "$TARGET_DIR/$f" ]] && echo "OK      $f" || echo "MISS    $f"
+  done
+  python3 -c "import json; json.load(open('$PLUGINS_DIR/rich-plugin/hooks.json')); print('OK      hooks.json valid JSON')" 2>/dev/null || echo "FAIL    hooks.json invalid or missing"
+  [[ -f "$ENV_FILE" ]] && echo "OK      $ENV_FILE" || echo "MISS    $ENV_FILE"
+  echo "running live worker self-test..."
+  (cd "$TARGET_DIR" && python3 "$PLUGINS_DIR/rich-plugin/scripts/worker.py" --self-test)
+  exit $?
+fi
+
 if [[ "$REMOVE" == "1" ]]; then
   rm -rf "$PLUGINS_DIR/rich-plugin" "$PLUGINS_DIR/ecc" "$PLUGINS_DIR/ponytail" "$PLUGINS_DIR/ui-ux-pro-max"
+  if [[ -f "$PROJECTS_FILE" ]]; then
+    grep -vxF "$TARGET_DIR" "$PROJECTS_FILE" > "$PROJECTS_FILE.tmp" 2>/dev/null || true
+    mv "$PROJECTS_FILE.tmp" "$PROJECTS_FILE"
+  fi
   echo "removed rich-plugin, ecc, ponytail, and ui-ux-pro-max from $PLUGINS_DIR"
   exit 0
 fi
@@ -118,7 +173,7 @@ link_cached_plugin() {
 # 1. Plug in rich-plugin (symlinked by default for auto-sync; --copy for standalone)
 mkdir -p "$PLUGINS_DIR"
 rm -rf "$PLUGINS_DIR/rich-plugin"
-chmod +x "$SRC/scripts/init.sh" "$SRC/scripts/notify.sh" "$SRC/scripts/worker.py" "$SRC/scripts/enforce_delegation.py"
+chmod +x "$SRC/scripts/init.sh" "$SRC/scripts/notify.sh" "$SRC/scripts/worker.py" "$SRC/scripts/enforce_delegation.py" "$SRC/scripts/dashboard.py"
 if [[ "$USE_COPY" == "1" ]]; then
   cp -R "$SRC" "$PLUGINS_DIR/rich-plugin"
   echo "plugged in $PLUGINS_DIR/rich-plugin (copied)"
@@ -163,7 +218,7 @@ JSON
   ensure_gitignored ".agents/plugins/ui-ux-pro-max"
 fi
 
-# 4. Ensure shared AI/ML API env template exists (still overridable by project .env)
+# 5. Ensure shared AI/ML API env template exists & register project for --sync
 mkdir -p "$ENV_DIR"
 chmod 700 "$ENV_DIR"
 if [[ ! -f "$ENV_FILE" ]]; then
@@ -171,8 +226,12 @@ if [[ ! -f "$ENV_FILE" ]]; then
   chmod 600 "$ENV_FILE"
   echo "created $ENV_FILE (edit once with your AIMLAPI_API_KEY)"
 fi
+touch "$PROJECTS_FILE"
+if ! grep -qxF "$TARGET_DIR" "$PROJECTS_FILE"; then
+  echo "$TARGET_DIR" >> "$PROJECTS_FILE"
+fi
 
-# 5. Run project init (scaffolds .agents/stack.json, vault/, RICHPLUGIN.md & verifies worker)
+# 6. Run project init (scaffolds .agents/stack.json, vault/, GEMINI.md, RICHPLUGIN.md & verifies worker)
 if git -C "$TARGET_DIR" rev-parse --show-toplevel >/dev/null 2>&1; then
   INIT_ARGS=("$TARGET_DIR")
   [[ "$SKIP_TEST" == "1" ]] && INIT_ARGS+=("--skip-test")

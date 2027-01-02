@@ -43,6 +43,7 @@ from pathlib import Path
 
 PLUGIN_ROOT = Path(os.environ.get("PLUGIN_ROOT") or Path(__file__).resolve().parent.parent).resolve()
 GLOBAL_ENV_PATH = Path.home() / ".config/rich-plugin/env"
+STATS_PATH = Path.home() / ".config/rich-plugin/stats.jsonl"
 DEFAULT_BASE_URL = "https://api.aimlapi.com/v1"
 DEFAULT_MODEL = "deepseek/deepseek-v4.1-flash-1214"
 MAX_FILE_BYTES = 200_000
@@ -323,6 +324,10 @@ class Sandbox:
             self.workdir / ".claude/skills" / name / "SKILL.md",
             PLUGIN_ROOT / "skills" / name / "SKILL.md",
         ]
+        plugins_dir = self.workdir / ".agents/plugins"
+        if plugins_dir.is_dir():
+            for pdir in sorted(plugins_dir.iterdir()):
+                candidates.append(pdir / "skills" / name / "SKILL.md")
         for p in candidates:
             if p.is_file():
                 return p.read_text(encoding="utf-8")
@@ -482,6 +487,37 @@ def call_api(base_url: str, api_key: str, models: list[str], messages: list[dict
     die(1, "AI/ML API failed across all models: " + " | ".join(errors))
 
 
+def append_stats(
+    repo_root: Path,
+    role: str,
+    model_used: str,
+    status: str,
+    turns: int,
+    tokens_in: int,
+    tokens_out: int,
+    duration_sec: float,
+    summary: str,
+) -> None:
+    try:
+        STATS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        entry = {
+            "timestamp": datetime.now().isoformat(timespec="seconds"),
+            "project": repo_root.name,
+            "role": role,
+            "model": model_used,
+            "status": status,
+            "turns": turns,
+            "tokens_in": tokens_in,
+            "tokens_out": tokens_out,
+            "duration_sec": round(duration_sec, 2),
+            "summary": summary[:240],
+        }
+        with STATS_PATH.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(entry) + "\n")
+    except OSError:
+        pass
+
+
 def write_status_md(
     repo_root: Path,
     status: str,
@@ -599,9 +635,14 @@ def main() -> None:
     proj_env = repo_root / ".env"
     stack = load_stack_config(repo_root)
 
+    role_env_key = f"AIMLAPI_MODEL_{args.role.upper()}"
+    role_stack_model = (stack.get("role_models") or {}).get(args.role, "")
     base_url = resolve_setting("AIMLAPI_BASE_URL", args.base_url, proj_env, stack.get("base_url", ""), DEFAULT_BASE_URL)
     api_key = resolve_setting("AIMLAPI_API_KEY", "", proj_env, "") or resolve_setting("AIMLAPI_KEY", "", proj_env, "")
-    model = resolve_setting("AIMLAPI_MODEL", args.model, proj_env, stack.get("model", ""), DEFAULT_MODEL)
+    model = (
+        resolve_setting(role_env_key, args.model, proj_env, role_stack_model)
+        or resolve_setting("AIMLAPI_MODEL", "", proj_env, stack.get("model", ""), DEFAULT_MODEL)
+    )
     fallback_models = [m for m in resolve_fallback_models(args.fallback_models, proj_env, stack) if m != model]
     model_chain = ([model] if model else []) + fallback_models
     allowed_cmds = build_allowed_commands(stack)
@@ -628,6 +669,7 @@ def main() -> None:
         sys.exit(0)
 
     if args.self_test:
+        t0 = time.monotonic()
         if not api_key:
             write_status_md(
                 repo_root, "FAIL", model or "(missing)", base_url, fallback_models,
@@ -635,10 +677,13 @@ def main() -> None:
             )
             die(1, f"AIMLAPI_API_KEY not set (configure {GLOBAL_ENV_PATH} or .env)")
         ok, used_model, note = run_self_test(base_url, api_key, model_chain)
+        dur = time.monotonic() - t0
+        st = "OK" if ok else "FAIL"
         write_status_md(
-            repo_root, "OK" if ok else "FAIL", used_model, base_url, fallback_models,
+            repo_root, st, used_model, base_url, fallback_models,
             "self-test", note, turns=1,
         )
+        append_stats(repo_root, "self-test", used_model, st, 1, 0, 0, dur, note)
         if ok:
             print(f"OK self-test model={used_model} | RichPlugin workers are working (status written to RICHPLUGIN.md)")
             sys.exit(0)
@@ -708,6 +753,7 @@ def main() -> None:
     turns = 0
     hit_max_turns = True
     models_used: list[str] = []
+    started_at = time.monotonic()
 
     for turn in range(1, args.max_turns + 1):
         turns = turn
@@ -795,6 +841,17 @@ def main() -> None:
         turns=turns,
         tokens_in=total_in,
         tokens_out=total_out,
+    )
+    append_stats(
+        repo_root,
+        args.role,
+        ", ".join(models_used) if models_used else model,
+        status,
+        turns,
+        total_in,
+        total_out,
+        time.monotonic() - started_at,
+        summary_text,
     )
 
     if args.worktree:
