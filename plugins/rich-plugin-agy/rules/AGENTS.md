@@ -20,7 +20,7 @@
 - Use the `brainstorming` skill when requirements are rough or ambiguous to draft `vault/specs/<name>.md` before coding.
 - Use the `run-spec` skill to implement a spec from `vault/specs/<name>.md`.
 - Use the `ponytail-review` skill (when Ponytail is plugged in) after implementation to trim bloat and verify diff minimality.
-- Use the `ui-ux-pro-max` / `design-system` skills (when UI/UX Pro Max is plugged in) for frontend UI design, palettes, typography, and layout polish.
+- Use the `ui-ux-pro-max` / `design-system` skills (when UI/UX Pro Max is plugged in) for frontend UI design, palettes, typography, and layout polish, and `visual-qa` to verify desktop/mobile UI before opening a PR.
 - Use the `security-review` skill as a pre-PR security gate on the full `git diff` before committing (double security review on top of worker sandboxing).
 - Use the `systematic-debugging` skill whenever a bug is reported, tests fail unexpectedly, or a worker hits a strike.
 - Roles:
