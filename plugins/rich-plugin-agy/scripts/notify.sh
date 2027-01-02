@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Optional Slack alert for Antigravity Stop hook.
-# Reads SLACK_WEBHOOK_URL and SLACK_NOTIFY_ON_STOP from:
+# Optional Slack and/or Telegram alert for Antigravity Stop hook.
+# Reads config from:
 #   1) environment
 #   2) project .env (using cwd from hook stdin)
 #   3) ~/.config/rich-plugin/env
-# Silent no-op unless SLACK_WEBHOOK_URL is set and SLACK_NOTIFY_ON_STOP=1.
+# Silent no-op when unconfigured. Never prints secrets.
 # Always outputs valid JSON ({}) to stdout as required by Antigravity hooks.
 set -uo pipefail
 
@@ -47,15 +47,34 @@ global_env = os.path.expanduser("~/.config/rich-plugin/env")
 def get_cfg(key):
     return os.environ.get(key) or read_env_file(proj_env, key) or read_env_file(global_env, key)
 
-url = get_cfg("SLACK_WEBHOOK_URL")
-stop_flag = get_cfg("SLACK_NOTIFY_ON_STOP")
+project = os.path.basename(cwd.rstrip("/")) or "antigravity"
+reason = data.get("terminationReason") or "done"
 
-if url and stop_flag == "1":
-    project = os.path.basename(cwd.rstrip("/")) or "antigravity"
-    reason = data.get("terminationReason") or "done"
+# 1. Slack alert (requires SLACK_WEBHOOK_URL and SLACK_NOTIFY_ON_STOP=1)
+slack_url = get_cfg("SLACK_WEBHOOK_URL")
+if slack_url and get_cfg("SLACK_NOTIFY_ON_STOP") == "1":
     text = f":white_check_mark: *{project}*: Antigravity finished a turn ({reason})"
-    payload = json.dumps({"text": text}).encode("utf-8")
-    req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
+    req = urllib.request.Request(
+        slack_url,
+        data=json.dumps({"text": text}).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        urllib.request.urlopen(req, timeout=8).read()
+    except Exception:
+        pass
+
+# 2. Telegram alert (requires TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID; set TELEGRAM_NOTIFY_ON_STOP=0 to mute)
+tg_token = get_cfg("TELEGRAM_BOT_TOKEN")
+tg_chat = get_cfg("TELEGRAM_CHAT_ID")
+if tg_token and tg_chat and get_cfg("TELEGRAM_NOTIFY_ON_STOP") != "0":
+    tg_text = f"✅ {project}: Antigravity finished a turn ({reason})"
+    tg_url = f"https://api.telegram.org/bot{tg_token}/sendMessage"
+    req = urllib.request.Request(
+        tg_url,
+        data=json.dumps({"chat_id": tg_chat, "text": tg_text}).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+    )
     try:
         urllib.request.urlopen(req, timeout=8).read()
     except Exception:
