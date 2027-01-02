@@ -61,6 +61,8 @@ WRITE_DENY_RE = re.compile(
 )
 
 STRIP_ENV_KEYS = {
+    "WORKER_API_KEY",
+    "OMNIROUTE_API_KEY",
     "AIMLAPI_API_KEY",
     "AIMLAPI_KEY",
     "DEEPSEEK_API_KEY",
@@ -144,6 +146,22 @@ def resolve_setting(key: str, cli_val: str, proj_env: Path, stack_val: str, defa
     )
 
 
+def resolve_any(keys: tuple[str, ...], cli_val: str, proj_env: Path, stack_val: str, default: str = "") -> str:
+    if cli_val:
+        return cli_val
+    for k in keys:
+        v = os.environ.get(k, "") or read_env_file(proj_env, k)
+        if v:
+            return v
+    if stack_val:
+        return stack_val
+    for k in keys:
+        v = read_env_file(GLOBAL_ENV_PATH, k)
+        if v:
+            return v
+    return default
+
+
 def parse_model_list(raw: str | list | None) -> list[str]:
     if not raw:
         return []
@@ -155,14 +173,19 @@ def parse_model_list(raw: str | list | None) -> list[str]:
 def resolve_fallback_models(cli_val: str, proj_env: Path, stack: dict) -> list[str]:
     if cli_val:
         return parse_model_list(cli_val)
-    if os.environ.get("AIMLAPI_FALLBACK_MODELS"):
-        return parse_model_list(os.environ["AIMLAPI_FALLBACK_MODELS"])
-    proj_val = read_env_file(proj_env, "AIMLAPI_FALLBACK_MODELS")
-    if proj_val:
-        return parse_model_list(proj_val)
+    for k in ("WORKER_FALLBACK_MODELS", "OMNIROUTE_FALLBACK_MODELS", "AIMLAPI_FALLBACK_MODELS"):
+        if os.environ.get(k):
+            return parse_model_list(os.environ[k])
+        pv = read_env_file(proj_env, k)
+        if pv:
+            return parse_model_list(pv)
     if stack.get("fallback_models"):
         return parse_model_list(stack["fallback_models"])
-    return parse_model_list(read_env_file(GLOBAL_ENV_PATH, "AIMLAPI_FALLBACK_MODELS"))
+    for k in ("WORKER_FALLBACK_MODELS", "OMNIROUTE_FALLBACK_MODELS", "AIMLAPI_FALLBACK_MODELS"):
+        gv = read_env_file(GLOBAL_ENV_PATH, k)
+        if gv:
+            return parse_model_list(gv)
+    return []
 
 
 def build_allowed_commands(stack: dict) -> list[str]:
@@ -194,10 +217,11 @@ def command_is_allowed(cmd: str, allowed_prefixes: list[str]) -> tuple[bool, str
 
 
 class Sandbox:
-    def __init__(self, workdir: Path, repo_root: Path, allowed_cmds: list[str]):
+    def __init__(self, workdir: Path, repo_root: Path, allowed_cmds: list[str], read_only: bool = False):
         self.workdir = workdir.resolve()
         self.repo_root = repo_root.resolve()
         self.allowed_cmds = allowed_cmds
+        self.read_only = read_only
 
     def _resolve(self, rel_path: str, for_write: bool = False) -> tuple[Path, str]:
         if not rel_path or rel_path.startswith("/") or ".." in Path(rel_path).parts:
@@ -225,12 +249,16 @@ class Sandbox:
         return f"--- {rel} (lines {s}-{e} of {len(lines)}) ---\n" + "\n".join(numbered)
 
     def write_file(self, path: str, content: str) -> str:
+        if self.read_only:
+            return "ERROR: reviewer role is read-only; cannot write files"
         target, rel = self._resolve(path, for_write=True)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
         return f"OK: wrote {rel} ({len(content)} bytes)"
 
     def edit_file(self, path: str, old_text: str, new_text: str) -> str:
+        if self.read_only:
+            return "ERROR: reviewer role is read-only; cannot edit files"
         target, rel = self._resolve(path, for_write=True)
         if not target.is_file():
             return f"ERROR: file not found: {rel}"
@@ -637,17 +665,134 @@ def dispatch_tool(sb: Sandbox, name: str, args: dict) -> str:
         return f"ERROR: {e}"
 
 
+def resolve_role_model(role: str, cli_model: str, proj_env: Path, stack: dict, fallback_models: list[str]) -> str:
+    r = role.upper()
+    role_keys = (f"WORKER_MODEL_{r}", f"OMNIROUTE_MODEL_{r}", f"AIMLAPI_MODEL_{r}")
+    role_stack = (stack.get("role_models") or {}).get(role, "")
+    explicit = resolve_any(role_keys, cli_model, proj_env, role_stack)
+    if explicit:
+        return explicit
+    primary = resolve_any(("WORKER_MODEL", "OMNIROUTE_MODEL", "AIMLAPI_MODEL"), "", proj_env, stack.get("model", ""), DEFAULT_MODEL)
+    # For internal reviewer, prefer a different model from builder if a fallback model is configured
+    if role == "reviewer":
+        for m in fallback_models:
+            if m != primary:
+                return m
+    return primary
+
+
+def run_agent_loop(
+    workdir: Path,
+    repo_root: Path,
+    allowed_cmds: list[str],
+    role: str,
+    task_text: str,
+    base_url: str,
+    api_key: str,
+    model_chain: list[str],
+    max_turns: int,
+    preload_skills: str = "",
+) -> dict:
+    role_core = PLUGIN_ROOT / "roles/core.md"
+    role_file = PLUGIN_ROOT / "roles" / f"{role}.md"
+    if not role_core.is_file() or not role_file.is_file():
+        die(1, f"missing role prompt files in {PLUGIN_ROOT / 'roles'}")
+
+    sb = Sandbox(workdir, repo_root, allowed_cmds, read_only=(role == "reviewer"))
+    system_parts = [
+        role_core.read_text(encoding="utf-8"),
+        role_file.read_text(encoding="utf-8"),
+        "## Allowed commands\n" + "\n".join(f"- `{c}`" for c in allowed_cmds),
+    ]
+    extra_prompt = repo_root / ".agents/worker/extra.md"
+    if extra_prompt.is_file():
+        system_parts.append(extra_prompt.read_text(encoding="utf-8"))
+    if preload_skills:
+        for sname in [s.strip() for s in preload_skills.split(",") if s.strip()]:
+            system_parts.append(f"## Skill: {sname}\n" + sb.load_skill(sname))
+
+    messages: list[dict] = [
+        {"role": "system", "content": "\n\n".join(system_parts)},
+        {"role": "user", "content": task_text},
+    ]
+
+    total_in = 0
+    total_out = 0
+    final_text = ""
+    turns = 0
+    hit_max_turns = True
+    models_used: list[str] = []
+    started_at = time.monotonic()
+
+    for turn in range(1, max_turns + 1):
+        turns = turn
+        resp, used_model = call_api(base_url, api_key, model_chain, messages)
+        if used_model not in models_used:
+            models_used.append(used_model)
+        usage = resp.get("usage") or {}
+        total_in += int(usage.get("prompt_tokens") or 0)
+        total_out += int(usage.get("completion_tokens") or 0)
+
+        choices = resp.get("choices") or []
+        if not choices:
+            die(1, "Worker API returned empty choices")
+        msg = choices[0].get("message") or {}
+        tool_calls = msg.get("tool_calls") or []
+        content = msg.get("content") or ""
+        messages.append(msg)
+
+        if tool_calls:
+            for tc in tool_calls:
+                fn = tc.get("function") or {}
+                fname = fn.get("name", "")
+                raw_args = fn.get("arguments") or "{}"
+                try:
+                    fargs = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+                except ValueError:
+                    fargs = {}
+                result = dispatch_tool(sb, fname, fargs)
+                messages.append({"role": "tool", "tool_call_id": tc.get("id", ""), "content": result})
+            continue
+
+        final_text = content
+        hit_max_turns = False
+        break
+
+    lines = final_text.strip().splitlines()
+    summary = next((l for l in reversed(lines) if l.startswith("SUMMARY:")), None)
+    missing = summary is None
+    if missing:
+        tail = lines[-1][:150] if lines else "(empty reply)"
+        summary = f"SUMMARY: NO-SUMMARY {tail}"
+
+    bad = missing or hit_max_turns or "BLOCKED" in summary
+    return {
+        "status": "FAIL" if bad else "OK",
+        "bad": bad,
+        "summary": summary[len("SUMMARY:"):].strip(),
+        "turns": turns,
+        "tokens_in": total_in,
+        "tokens_out": total_out,
+        "duration_sec": time.monotonic() - started_at,
+        "models_used": models_used,
+        "hit_max_turns": hit_max_turns,
+        "final_text": final_text,
+        "messages": messages,
+    }
+
+
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Run a sandboxed AI/ML API worker subtask.")
-    ap.add_argument("--role", default="builder", choices=("builder", "qa", "docs"))
+    ap = argparse.ArgumentParser(description="Run a sandboxed OpenAI-compatible worker (OmniRoute or AI/ML API).")
+    ap.add_argument("--role", default="builder", choices=("builder", "qa", "docs", "reviewer"))
     ap.add_argument("--worktree", default="", help="Run in .worktrees/NAME on branch worker/NAME")
     ap.add_argument("--max-turns", type=int, default=30)
     ap.add_argument("--model", default="")
     ap.add_argument("--fallback-models", default="", help="Comma-separated backup models")
     ap.add_argument("--base-url", default="")
     ap.add_argument("--skill", default="", help="Comma-separated skills to preload")
+    ap.add_argument("--with-checker", action="store_true", help="Run Internal Checker (--role reviewer on a different model) after builder finishes")
     ap.add_argument("--dry-run-config", action="store_true", help="Print resolved config and exit")
-    ap.add_argument("--self-test", action="store_true", help="Ping AI/ML API and record worker status in RICHPLUGIN.md")
+    ap.add_argument("--self-test", action="store_true", help="Ping API and record worker status in RICHPLUGIN.md")
     ap.add_argument("task", nargs="?", default="", help="Task text or @path/to/task.md")
     args = ap.parse_args()
 
@@ -655,16 +800,12 @@ def main() -> None:
     proj_env = repo_root / ".env"
     stack = load_stack_config(repo_root)
 
-    role_env_key = f"AIMLAPI_MODEL_{args.role.upper()}"
-    role_stack_model = (stack.get("role_models") or {}).get(args.role, "")
-    base_url = resolve_setting("AIMLAPI_BASE_URL", args.base_url, proj_env, stack.get("base_url", ""), DEFAULT_BASE_URL)
-    api_key = resolve_setting("AIMLAPI_API_KEY", "", proj_env, "") or resolve_setting("AIMLAPI_KEY", "", proj_env, "")
-    model = (
-        resolve_setting(role_env_key, args.model, proj_env, role_stack_model)
-        or resolve_setting("AIMLAPI_MODEL", "", proj_env, stack.get("model", ""), DEFAULT_MODEL)
-    )
-    fallback_models = [m for m in resolve_fallback_models(args.fallback_models, proj_env, stack) if m != model]
-    model_chain = ([model] if model else []) + fallback_models
+    base_url = resolve_any(("WORKER_BASE_URL", "OMNIROUTE_BASE_URL", "AIMLAPI_BASE_URL"), args.base_url, proj_env, stack.get("base_url", ""), DEFAULT_BASE_URL)
+    api_key = resolve_any(("WORKER_API_KEY", "OMNIROUTE_API_KEY", "AIMLAPI_API_KEY", "AIMLAPI_KEY"), "", proj_env, "")
+    fallback_models = resolve_fallback_models(args.fallback_models, proj_env, stack)
+    model = resolve_role_model(args.role, args.model, proj_env, stack, fallback_models)
+    reviewer_model = resolve_role_model("reviewer", "", proj_env, stack, fallback_models)
+    model_chain = ([model] if model else []) + [m for m in fallback_models if m != model]
     allowed_cmds = build_allowed_commands(stack)
 
     if args.dry_run_config:
@@ -679,7 +820,8 @@ def main() -> None:
                     "base_url": base_url or "(missing)",
                     "api_key": masked,
                     "model": model or "(missing)",
-                    "fallback_models": fallback_models,
+                    "reviewer_model": reviewer_model or "(missing)",
+                    "fallback_models": [m for m in fallback_models if m != model],
                     "role": args.role,
                     "allowed_commands": allowed_cmds,
                 },
@@ -693,9 +835,9 @@ def main() -> None:
         if not api_key:
             write_status_md(
                 repo_root, "FAIL", model or "(missing)", base_url, fallback_models,
-                "self-test", f"AIMLAPI_API_KEY not set (configure `{GLOBAL_ENV_PATH}`)",
+                "self-test", f"API key not set (configure `{GLOBAL_ENV_PATH}`)",
             )
-            die(1, f"AIMLAPI_API_KEY not set (configure {GLOBAL_ENV_PATH} or .env)")
+            die(1, f"WORKER_API_KEY / AIMLAPI_API_KEY not set (configure {GLOBAL_ENV_PATH} or .env)")
         ok, used_model, note = run_self_test(base_url, api_key, model_chain)
         dur = time.monotonic() - t0
         st = "OK" if ok else "FAIL"
@@ -712,9 +854,9 @@ def main() -> None:
     if not args.task:
         die(1, "missing task argument (pass task string or @path/to/task.md)")
     if not api_key:
-        die(1, f"AIMLAPI_API_KEY not set (configure {GLOBAL_ENV_PATH} or .env)")
+        die(1, f"WORKER_API_KEY / AIMLAPI_API_KEY not set (configure {GLOBAL_ENV_PATH} or .env)")
     if not model:
-        die(1, f"AIMLAPI_MODEL not set (configure {GLOBAL_ENV_PATH} or .env)")
+        die(1, f"WORKER_MODEL / AIMLAPI_MODEL not set (configure {GLOBAL_ENV_PATH} or .env)")
 
     task_text = args.task
     if task_text.startswith("@"):
@@ -722,11 +864,6 @@ def main() -> None:
         if not p.is_file():
             die(1, f"task file not found: {task_text[1:]}")
         task_text = p.read_text(encoding="utf-8")
-
-    role_core = PLUGIN_ROOT / "roles/core.md"
-    role_file = PLUGIN_ROOT / "roles" / f"{args.role}.md"
-    if not role_core.is_file() or not role_file.is_file():
-        die(1, f"missing role prompt files in {PLUGIN_ROOT / 'roles'}")
 
     workdir = repo_root
     wt_symlinks: list[str] = []
@@ -748,73 +885,10 @@ def main() -> None:
                 dst.symlink_to(src)
                 wt_symlinks.append(dep)
 
-    sb = Sandbox(workdir, repo_root, allowed_cmds)
-
-    system_parts = [
-        role_core.read_text(encoding="utf-8"),
-        role_file.read_text(encoding="utf-8"),
-        "## Allowed commands\n" + "\n".join(f"- `{c}`" for c in allowed_cmds),
-    ]
-    extra_prompt = repo_root / ".agents/worker/extra.md"
-    if extra_prompt.is_file():
-        system_parts.append(extra_prompt.read_text(encoding="utf-8"))
-    if args.skill:
-        for sname in [s.strip() for s in args.skill.split(",") if s.strip()]:
-            system_parts.append(f"## Skill: {sname}\n" + sb.load_skill(sname))
-
-    messages: list[dict] = [
-        {"role": "system", "content": "\n\n".join(system_parts)},
-        {"role": "user", "content": task_text},
-    ]
-
-    total_in = 0
-    total_out = 0
-    final_text = ""
-    turns = 0
-    hit_max_turns = True
-    models_used: list[str] = []
-    started_at = time.monotonic()
-
-    for turn in range(1, args.max_turns + 1):
-        turns = turn
-        resp, used_model = call_api(base_url, api_key, model_chain, messages)
-        if used_model not in models_used:
-            models_used.append(used_model)
-        usage = resp.get("usage") or {}
-        total_in += int(usage.get("prompt_tokens") or 0)
-        total_out += int(usage.get("completion_tokens") or 0)
-
-        choices = resp.get("choices") or []
-        if not choices:
-            die(1, "AI/ML API returned empty choices")
-        msg = choices[0].get("message") or {}
-        tool_calls = msg.get("tool_calls") or []
-        content = msg.get("content") or ""
-
-        messages.append(msg)
-
-        if tool_calls:
-            for tc in tool_calls:
-                fn = tc.get("function") or {}
-                fname = fn.get("name", "")
-                raw_args = fn.get("arguments") or "{}"
-                try:
-                    fargs = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
-                except ValueError:
-                    fargs = {}
-                result = dispatch_tool(sb, fname, fargs)
-                messages.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": tc.get("id", ""),
-                        "content": result,
-                    }
-                )
-            continue
-
-        final_text = content
-        hit_max_turns = False
-        break
+    res = run_agent_loop(
+        workdir, repo_root, allowed_cmds, args.role, task_text,
+        base_url, api_key, model_chain, args.max_turns, args.skill,
+    )
 
     log_dir = repo_root / ".agents/logs"
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -824,63 +898,83 @@ def main() -> None:
             {
                 "model": model,
                 "fallback_models": fallback_models,
-                "models_used": models_used,
+                "models_used": res["models_used"],
                 "role": args.role,
                 "worktree": args.worktree,
-                "turns": turns,
-                "tokens": {"in": total_in, "out": total_out},
-                "hit_max_turns": hit_max_turns,
-                "final_text": final_text,
-                "messages": messages,
+                "turns": res["turns"],
+                "tokens": {"in": res["tokens_in"], "out": res["tokens_out"]},
+                "hit_max_turns": res["hit_max_turns"],
+                "final_text": res["final_text"],
+                "messages": res["messages"],
             },
             indent=2,
         ),
         encoding="utf-8",
     )
 
-    lines = final_text.strip().splitlines()
-    summary = next((l for l in reversed(lines) if l.startswith("SUMMARY:")), None)
-    missing = summary is None
-    if missing:
-        tail = lines[-1][:150] if lines else "(empty reply)"
-        summary = f"SUMMARY: NO-SUMMARY {tail}"
+    used_str = ", ".join(res["models_used"]) if res["models_used"] else model
+    append_stats(
+        repo_root, args.role, used_str, res["status"], res["turns"],
+        res["tokens_in"], res["tokens_out"], res["duration_sec"], res["summary"],
+    )
 
-    bad = missing or hit_max_turns or "BLOCKED" in summary
-    status = "FAIL" if bad else "OK"
-    summary_text = summary[len("SUMMARY:"):].strip()
-    print(f"{status} turns={turns} tokens={total_in}/{total_out} | {summary_text}")
+    # Internal Checker loop (--with-checker): a different model checks the diff before External Second Checker!
+    if args.with_checker and args.role == "builder" and not res["bad"]:
+        rev_chain = ([reviewer_model] if reviewer_model else []) + [m for m in fallback_models if m != reviewer_model]
+        review_prompt = (
+            "Review the uncommitted git diff for the following builder task and catch any bugs, "
+            "edge cases, missing tests, or security issues.\n\nOriginal task:\n" + task_text
+        )
+        rev = run_agent_loop(
+            workdir, repo_root, allowed_cmds, "reviewer", review_prompt,
+            base_url, api_key, rev_chain, min(15, args.max_turns), "",
+        )
+        rev_used = ", ".join(rev["models_used"]) if rev["models_used"] else reviewer_model
+        append_stats(
+            repo_root, "reviewer", rev_used, rev["status"], rev["turns"],
+            rev["tokens_in"], rev["tokens_out"], rev["duration_sec"], rev["summary"],
+        )
+        print(f"CHECKER {rev['status']} model={rev_used} turns={rev['turns']} | {rev['summary']}")
+        if rev["bad"]:
+            # Give Builder 1 automatic fix pass with the exact Internal Checker bug report
+            fix_prompt = (
+                "The Internal Checker found these issues in your diff — fix all of them and re-verify:\n"
+                f"{rev['summary']}\n\nOriginal task:\n{task_text}"
+            )
+            res = run_agent_loop(
+                workdir, repo_root, allowed_cmds, "builder", fix_prompt,
+                base_url, api_key, model_chain, args.max_turns, args.skill,
+            )
+            used_str = ", ".join(res["models_used"]) if res["models_used"] else model
+            append_stats(
+                repo_root, "builder-fix", used_str, res["status"], res["turns"],
+                res["tokens_in"], res["tokens_out"], res["duration_sec"], res["summary"],
+            )
+            if not res["bad"]:
+                rev2 = run_agent_loop(
+                    workdir, repo_root, allowed_cmds, "reviewer", review_prompt,
+                    base_url, api_key, rev_chain, min(15, args.max_turns), "",
+                )
+                rev2_used = ", ".join(rev2["models_used"]) if rev2["models_used"] else reviewer_model
+                append_stats(
+                    repo_root, "reviewer", rev2_used, rev2["status"], rev2["turns"],
+                    rev2["tokens_in"], rev2["tokens_out"], rev2["duration_sec"], rev2["summary"],
+                )
+                print(f"CHECKER-2 {rev2['status']} model={rev2_used} turns={rev2['turns']} | {rev2['summary']}")
+                if rev2["bad"]:
+                    res["bad"] = True
+                    res["status"] = "FAIL"
+                    res["summary"] = f"Internal Checker rejected after fix pass: {rev2['summary']}"
+
+    print(f"{res['status']} turns={res['turns']} tokens={res['tokens_in']}/{res['tokens_out']} | {res['summary']}")
 
     write_status_md(
-        repo_root,
-        status,
-        ", ".join(models_used) if models_used else model,
-        base_url,
-        fallback_models,
-        args.role,
-        summary_text,
-        turns=turns,
-        tokens_in=total_in,
-        tokens_out=total_out,
-    )
-    append_stats(
-        repo_root,
-        args.role,
-        ", ".join(models_used) if models_used else model,
-        status,
-        turns,
-        total_in,
-        total_out,
-        time.monotonic() - started_at,
-        summary_text,
+        repo_root, res["status"], used_str, base_url, fallback_models,
+        args.role, res["summary"], turns=res["turns"],
+        tokens_in=res["tokens_in"], tokens_out=res["tokens_out"],
     )
     notify_telegram(
-        proj_env,
-        repo_root.name,
-        args.role,
-        ", ".join(models_used) if models_used else model,
-        status,
-        turns,
-        summary_text,
+        proj_env, repo_root.name, args.role, used_str, res["status"], res["turns"], res["summary"],
     )
 
     if args.worktree:
@@ -906,7 +1000,7 @@ def main() -> None:
         short = subprocess.check_output(["git", "-C", str(workdir), "status", "--short"], text=True).splitlines()
         print(f"{len(short)} files changed/new")
 
-    sys.exit(2 if bad else 0)
+    sys.exit(2 if res["bad"] else 0)
 
 
 if __name__ == "__main__":
